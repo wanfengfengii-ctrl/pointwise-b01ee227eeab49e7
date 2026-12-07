@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from issue.register import GrantRegister
 from lesson.core import Problem
+from pair.teacher_store import PairRoundStore
 
 
 @dataclass(frozen=True)
@@ -30,3 +31,24 @@ def collect_display_evidence(conn, round_id):
             raise Problem('conflicting-evidence', '同一出示号对应不同的实显证据。', 409)
         seen.setdefault(item.display_id, item)
     return tuple(seen.values())
+
+
+def collect_pair_evidence(conn, round_id, version):
+    store = PairRoundStore(conn)
+    displays = store.list_displays(round_id)
+    if set(displays) != {'a', 'b'}:
+        raise Problem('pair-not-collected', '两桌相容原执尚未核齐，不能封存。', 409)
+    index = {hint.id: hint for hint in version.hints}
+    items = []
+    seen = set()
+    for desk in ('a', 'b'):
+        display = displays[desk]
+        hint = index.get(display.hint_id)
+        if hint is None or hint.option_ids != display.option_ids:
+            raise Problem('invalid-pair-evidence', '双桌实显与固定题版不符。', 409)
+        if display.display_id in seen:
+            raise Problem('conflicting-evidence', '同一出示号对应不同的实显证据。', 409)
+        seen.add(display.display_id)
+        items.append(EvidenceItem(display.request_id, desk, hint.id, hint.label,
+                                  hint.option_ids, display.display_id))
+    return tuple(items)

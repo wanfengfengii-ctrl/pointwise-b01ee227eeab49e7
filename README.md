@@ -41,8 +41,18 @@ python3 -B -m lesson.http b --data-dir ./classroom-data
 | 教员 | `POST /reveal` | `round`，揭晓或读回原揭晓号 |
 | 教员 | `POST /reviews` | `round`，封存或复取本轮复盘 |
 | 教员 | `GET /review?number=…` | 按原复盘号读取快照 |
+| 教员 | `POST /pair/rounds` | `version` 与可重复的 `a_hint`、`b_hint`，开双桌选号轮 |
+| 教员 | `GET /pair/round?round=…` | 双桌轮核收页，含两桌完整菜单与实显状态 |
+| 教员 | `POST /pair/collect` | `round`，按轮核回两桌原执，缺执待查、齐备且相容核齐 |
+| 桌端 | `POST /pair/receive` | `round`，领回或复领本桌完整双桌菜单 |
+| 桌端 | `POST /pair/show` | `round`、`hint`、`request`，首次出示、待查续办或复领 |
+| 桌端 | `POST /pair/resolve` | `round`、`request`，按原操作号续办待查申请 |
+
+双桌选号轮的细节见 [PAIR.md](PAIR.md)。两桌菜单各须非空，且每项在对桌至少有一项合看后保留两个共同候选，否则开轮返回 409。双桌轮拒办普通发牌、收牌；普通轮、普通牌与既有复盘沿用原入口。双桌轮复用 `/reveal`、`/reviews`、`/review`，但只在两桌相容原执核齐后才能揭晓和封存，复盘快照按原复盘号可查固定题版、两桌实显提示及原出示号。
 
 教员台与各桌通过 `/wire/offer`、`/wire/return`、`/wire/display` 交换 JSON。领牌快照包含轮次、桌、原牌及许可提示。收牌请求带同样的身份和原请求号，桌端在本地提交后返回绑定原请求号的终局。实显回报与收牌核回共享相同的原牌结局表示。教员台只在查实未用后释放原牌，查实已出示后继续约束发牌。发牌号的安全拒发结果也保留，条件变化后须用新申请号重判。无效表单可修正后重投。原样复投已出示提示和待核收牌均可在重开后办理。
+
+双桌轮经 `/pair/wire/menu`、`/pair/wire/check`、`/pair/wire/finalize`、`/pair/wire/display` 交换 JSON。桌端先只读查对桌在办/实显状态，再按操作号做确定性裁决并把终局单向通知对桌；对桌不可达时，与对桌全菜单相容的选择可在本桌空闲时离线实显，否则登记待查（202），联通后沿原操作号续办。同轮同号同参重投续办或复领同一原出示号，同号改参、待查另号改选、选择不在菜单内或已实显后另号首办均返回 409。
 
 ## 回归与演示
 

@@ -18,6 +18,14 @@ from lesson.bootstrap import initialize_desk, initialize_teacher, install_sample
 from lesson.core import Problem, database, field, identifier
 from lesson.student_page import render_student_page
 from lesson.teacher_page import render_open_form, render_teacher_round, submit_open_round, submit_reveal
+from pair.desk_ledger import PairDeskLedger
+from pair.desk_page import (render_pair_desk_page, render_pair_display_lookup, submit_pair_receive_form,
+                            submit_pair_resolve_form, submit_pair_show_form)
+from pair.exchange import PairExchange
+from pair.messages import PairCheckRequest, PairDisplay, PairFinalize, decode as decode_pair, encode as encode_pair
+from pair.teacher_page import render_pair_open_form, render_pair_round_page, submit_pair_collect_form, submit_pair_round_form
+from pair.teacher_store import PairRoundStore
+from pair.protocol import apply_finalize, read_check
 from review.archive import ReviewArchives
 from review.page import render_review_lookup, render_review_page, submit_review_form
 
@@ -68,6 +76,7 @@ class ClassroomApplication:
             raise ValueError('Unknown classroom role')
         self.role = role
         self.exchange = exchange
+        self.pair_exchange = PairExchange(exchange.addresses)
         target = Path(data_dir)
         target.mkdir(parents=True, exist_ok=True)
         name = 'teacher' if role == 'teacher' else f'desk-{role}'
@@ -89,9 +98,12 @@ class ClassroomApplication:
         if method == 'GET' and path in ('/', '/questions'):
             version_id = fields.get('version', [''])[0]
             values = None
+            pair_form = ''
             if version_id:
-                values = question_form_values(QuestionVersions(conn).get(version_id))
-            return 200, render_question_form(values) + render_open_form(version_id) + render_review_lookup()
+                version = QuestionVersions(conn).get(version_id)
+                values = question_form_values(version)
+                pair_form = render_pair_open_form(version)
+            return 200, render_question_form(values) + render_open_form(version_id) + pair_form + render_review_lookup()
         if method == 'POST' and path == '/questions':
             status, body = submit_question_form(conn, fields)
             version_id = ''
@@ -117,21 +129,91 @@ class ClassroomApplication:
             return 200, submit_review_form(conn, fields)
         if method == 'GET' and path == '/review':
             return 200, render_review_page(ReviewArchives(conn).get(field(fields, 'number')))
+        if method == 'POST' and path == '/pair/rounds':
+            return 200, submit_pair_round_form(conn, fields, urls)
+        if method == 'POST' and path == '/pair/collect':
+            return submit_pair_collect_form(conn, self.pair_exchange, fields)
+        if method == 'GET' and path == '/pair/round':
+            round_id = field(fields, 'round')
+            return 200, render_pair_round_page(conn, round_id, urls)
         raise Problem('unknown-page', '找不到该页面。', 404)
 
     def _desk(self, conn, method, path, fields):
         ledger = DeskLedger(conn, self.role)
+        pair_ledger = PairDeskLedger(conn, self.role)
         if method == 'GET' and path in ('/', '/desk'):
-            return 200, render_desk_page(ledger, fields.get('round', [None])[0])
+            round_id = fields.get('round', [None])[0]
+            pair_section = render_pair_desk_page(pair_ledger, round_id)
+            return 200, render_desk_page(ledger, round_id) + pair_section
         if method == 'POST' and path == '/receive':
             return 200, submit_receive_form(ledger, self.exchange, fields)
         if method == 'POST' and path == '/show':
             return submit_show_form(ledger, self.exchange, fields)
         if method == 'GET' and path == '/display':
-            return 200, render_display_result(ledger, read_display(ledger, field(fields, 'number')))
+            number = field(fields, 'number')
+            try:
+                return 200, render_display_result(ledger, read_display(ledger, number))
+            except Problem as error:
+                if error.code != 'unknown-display':
+                    raise
+                return 200, render_pair_display_lookup(pair_ledger, number)
+        if method == 'POST' and path == '/pair/receive':
+            return 200, submit_pair_receive_form(pair_ledger, self.pair_exchange, fields)
+        if method == 'POST' and path == '/pair/show':
+            return submit_pair_show_form(pair_ledger, self.pair_exchange, fields)
+        if method == 'POST' and path == '/pair/resolve':
+            return submit_pair_resolve_form(pair_ledger, self.pair_exchange, fields)
         raise Problem('unknown-page', '找不到该页面。', 404)
 
+    def _pair_wire(self, conn, method, path, query, body):
+        if self.role == 'teacher' and method == 'GET' and path == '/pair/wire/menu':
+            fields = _fields(query)
+            menu = PairRoundStore(conn).get_menu(field(fields, 'round'), field(fields, 'desk'))
+            return encode_pair(menu)
+        if self.role == 'teacher' and method == 'GET' and path == '/pair/wire/display':
+            fields = _fields(query)
+            round_id, desk = field(fields, 'round'), field(fields, 'desk')
+            display = PairRoundStore(conn).list_displays(round_id).get(desk)
+            return 'null' if display is None else encode_pair(display)
+        if self.role == 'teacher' and method == 'POST' and path == '/pair/wire/display':
+            display = decode_pair(body, PairDisplay)
+            PairRoundStore(conn).record_display(display)
+            return encode_pair(display)
+        if self.role in ('a', 'b') and method == 'GET' and path == '/pair/wire/menu':
+            fields = _fields(query)
+            menu = PairDeskLedger(conn, self.role).get_menu(field(fields, 'round'))
+            if menu is None:
+                raise Problem('unknown-pair-round', '本桌尚未领存该双桌轮次。', 404)
+            return encode_pair(menu)
+        if self.role in ('a', 'b') and method == 'POST' and path in ('/pair/wire/check', '/pair/wire/finalize'):
+            ledger = PairDeskLedger(conn, self.role)
+            from pair.messages import PairCheckStatus
+            if path == '/pair/wire/finalize':
+                finalize = decode_pair(body, PairFinalize)
+                if finalize.desk != self.role:
+                    raise Problem('wrong-desk', '裁决不属于本桌。', 409)
+                record = apply_finalize(ledger, finalize.round_id, self.role, finalize.request_id,
+                                        finalize.winner_id, finalize.compatible)
+                status = PairCheckStatus(record['round_id'], self.role, record['request_id'],
+                                         record['state'], record['hint_id'] or None,
+                                         tuple(record['option_ids']), record['display_id'],
+                                         record['reason'])
+            else:
+                request = decode_pair(body, PairCheckRequest)
+                if request.desk != self.role:
+                    raise Problem('wrong-desk', '查询不属于本桌的状态。', 409)
+                status = read_check(ledger, request.round_id, request.desk, request.request_id)
+            return encode_pair(status)
+        raise Problem('unknown-exchange', '找不到该交换入口。', 404)
+
     def _wire(self, conn, method, path, query, body, content_type):
+        if path.startswith('/pair/wire/'):
+            if method == 'POST' and content_type != 'application/json':
+                raise Problem('content-type', '交换请求须使用 JSON。', 415)
+            try:
+                return self._pair_wire(conn, method, path, query, body)
+            except (ValueError, TypeError, KeyError) as error:
+                raise Problem('invalid-message', '交换资料格式无效。') from error
         if self.role == 'teacher' and method == 'GET' and path == '/wire/offer':
             fields = _fields(query)
             offer = GrantRegister(conn).get_offer(field(fields, 'round'), field(fields, 'desk'), field(fields, 'card'))
@@ -154,7 +236,7 @@ class ClassroomApplication:
 
     def dispatch(self, method, target, body=b'', content_type=''):
         url = urlsplit(target)
-        wire = url.path.startswith('/wire/')
+        wire = url.path.startswith('/wire/') or url.path.startswith('/pair/wire/')
         home = '/' if self.role == 'teacher' else '/desk'
         try:
             with database(self.db_path) as conn:

@@ -8,6 +8,8 @@ from author.versions import QuestionVersions
 from desk.ledger import DeskLedger
 from issue.register import GrantRegister
 from lesson.rounds import RoundStore
+from pair.desk_ledger import PairDeskLedger
+from pair.teacher_store import PairRoundStore
 from review.archive import ReviewArchives
 
 
@@ -19,10 +21,12 @@ def initialize_teacher(conn):
     RoundStore(conn).initialize()
     GrantRegister(conn).initialize()
     ReviewArchives(conn).initialize()
+    PairRoundStore(conn).initialize()
 
 
 def initialize_desk(conn, desk):
     DeskLedger(conn, desk).initialize()
+    PairDeskLedger(conn, desk).initialize()
 
 
 def install_sample_question(conn):

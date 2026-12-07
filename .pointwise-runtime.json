@@ -5,5 +5,5 @@
   "start": ["python3", "-B", "classroom_preview.py", "--host", "${POINTWISE_HOST}", "--port", "${POINTWISE_PORT}"],
   "readiness_path": "/",
   "verify": ["python3", "-B", "check_project.py"],
-  "demo": ["python3", "-B", "-m", "unittest", "tests.test_issue.IssueTests.test_joint_admission", "tests.test_handoff.HandoffTests.test_show_wins", "tests.test_handoff.HandoffTests.test_return_wins", "tests.test_review.ReviewTests.test_seal_reopen"]
+  "demo": ["python3", "-B", "-m", "unittest", "tests.test_issue.IssueTests.test_joint_admission", "tests.test_handoff.HandoffTests.test_show_wins", "tests.test_handoff.HandoffTests.test_return_wins", "tests.test_review.ReviewTests.test_seal_reopen", "tests.test_pair.PairTests.test_simultaneous_conflict_one_wins_one_refused_then_reselect", "tests.test_pair.PairTests.test_collect_reveal_review_gate_and_cross_round_reject"]
 }

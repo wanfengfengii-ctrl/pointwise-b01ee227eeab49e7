@@ -31,7 +31,8 @@ class ReviewArchives:
         items = tuple(EvidenceItem(item['card_id'], item['desk'], item['hint_id'], item['hint_label'],
                                    tuple(item['option_ids']), item['display_id'])
                       for item in raw['displays'])
-        snapshot = ReviewSnapshot(raw['round_id'], raw['version_id'], raw['reveal_id'], items)
+        snapshot = ReviewSnapshot(raw['round_id'], raw['version_id'], raw['reveal_id'], items,
+                                  raw.get('kind', 'normal'))
         return SealedReview(row['review_id'], snapshot)
 
     def seal(self, round_id):

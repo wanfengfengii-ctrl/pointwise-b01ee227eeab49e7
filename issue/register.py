@@ -74,6 +74,8 @@ class GrantRegister:
     def begin_return(self, round_id, card_id, request_id):
         identifier(request_id)
         with write_transaction(self.conn):
+            from pair.teacher_store import PairRoundStore
+            PairRoundStore(self.conn).require_normal_round(round_id)
             previous = self._return_card_id(request_id)
             if previous is not None:
                 original = self.get_grant(previous)
@@ -152,6 +154,8 @@ def issue_card(conn, round_id, desk, request_id, hint_ids):
         if desk not in ('a', 'b'):
             raise Problem('unknown-desk', '请选择甲桌或乙桌。')
         round_ = require_discussion(RoundStore(conn).get(round_id))
+        from pair.teacher_store import PairRoundStore
+        PairRoundStore(conn).require_normal_round(round_id)
         version = QuestionVersions(conn).get(round_.version_id)
         hints = resolve_hints(version.hints, selected)
         actual = []
