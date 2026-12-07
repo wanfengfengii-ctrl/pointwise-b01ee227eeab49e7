@@ -1,0 +1,122 @@
+from tests.http_fixture import ClassroomTest, scenario
+
+
+class HandoffTests(ClassroomTest):
+    def test_show_wins(self):
+        round_id = self.open()
+        p = self.card(round_id, 'a', ('ab', 'ac'))
+        show = self.receive('a', round_id, p).form(f'show-{p}')
+        collect = self.return_form(p)
+        dropped = self.relay.once('teacher', '/wire/display', 'drop-request')
+        self.relay.block('a', '/wire/return')
+        original = self.submit('a', show, hint='ac')
+        self.assertTrue(dropped.reached.is_set())
+        display = original.value('data-display')
+        self.assertTrue(display)
+        self.assertEqual(original.value('data-options'), 'a,c')
+        pending = self.submit('teacher', collect)
+        self.assertEqual(pending.status, 202)
+        self.assertEqual(pending.value('data-status'), 'pending')
+        self.assertEqual(pending.form('return'), collect)
+        unsafe_now = self.apply(round_id, 'b', ('ab',))
+        safe_now = self.apply(round_id, 'b', ('abc',))
+        self.assertEqual(unsafe_now.value('data-error'), 'unsafe-issue')
+        self.assertEqual(safe_now.status, 200)
+        safe = safe_now.value('data-card')
+        self.assertTrue(safe)
+        self.restart('teacher')
+        self.restart('a')
+        self.assertEqual(self.read_card(p).value('data-status'), 'pending')
+        self.assertEqual(self.request('a', f'/display?number={display}').value('data-options'), 'a,c')
+        self.relay.unblock('a', '/wire/return')
+        settled = self.submit('teacher', collect)
+        self.assertEqual(settled.status, 200)
+        self.assertEqual(settled.value('data-status'), 'shown')
+        self.assertEqual(settled.value('data-display'), display)
+        self.assertEqual(settled.value('data-options'), 'a,c')
+        late = self.submit('a', show, hint='ac')
+        self.assertEqual(late.value('data-display'), display)
+        self.assertEqual(self.read_card(p).value('data-display'), display)
+        self.assertEqual(self.submit('teacher', collect).value('data-display'), display)
+        self.assertEqual(self.submit('teacher', collect, card=safe).value('data-error'), 'changed-request')
+        self.assertEqual(self.submit('teacher', collect, round='other-round').value('data-error'), 'changed-request')
+        unsafe_after = self.apply(round_id, 'b', ('ab',))
+        self.assertEqual(unsafe_after.value('data-error'), 'unsafe-issue')
+        self.assertEqual(self.submit('teacher', self.return_form(safe)).value('data-status'), 'unused')
+        self.assertEqual(self.reveal(round_id).status, 200)
+        evidence = self.seal(round_id).evidence()
+        want_evidence = [{'card': p, 'desk': 'a', 'hint': 'ac', 'options': 'a,c', 'display': display}]
+        self.assertEqual(evidence, want_evidence)
+        actual = [pending.value('data-status'), unsafe_now.status, safe_now.status,
+                  settled.value('data-status'), unsafe_after.status]
+        scenario('v6', {'a_actual': 'ac', 'dropped_report': True, 'b_checks': ['ab', 'abc', 'ab']},
+                 ['pending', 409, 200, 'shown', 409], actual, want_evidence, evidence,
+                 ['desk/show.py', 'desk/returns.py', 'issue/returns.py', 'issue/register.py', 'review/evidence.py'],
+                 '待核时可能出现 ac，查实后已经出现 ac。两种情况下 ac∩ab 均只剩 a。正式复盘仅收实际出示。')
+
+    def test_return_wins(self):
+        round_id = self.open()
+        p = self.card(round_id, 'a', ('ab', 'ac'))
+        q = self.card(round_id, 'a', ('abc',))
+        self.receive('a', round_id, p)
+        page = self.receive('a', round_id, q)
+        stale = page.form(f'show-{p}')
+        still_valid = page.form(f'show-{q}')
+        collect = self.return_form(p)
+        returned = self.submit('teacher', collect)
+        self.assertEqual(returned.value('data-status'), 'unused')
+        b = self.card(round_id, 'b', ('ab',))
+        b_form = self.receive('b', round_id, b).form(f'show-{b}')
+        self.relay.block('teacher', '/wire/display')
+        denied = self.submit('a', stale, hint='ac')
+        self.assertEqual(denied.status, 409)
+        self.assertEqual(denied.value('data-error'), 'card-returned')
+        self.assertIsNone(denied.value('data-display'))
+        safe = self.submit('a', still_valid, hint='abc')
+        self.assertEqual(safe.value('data-options'), 'a,b,c')
+        shown_b = self.submit('b', b_form, hint='ab')
+        self.assertEqual(shown_b.value('data-options'), 'a,b')
+        self.restart('a')
+        self.restart('teacher')
+        self.assertEqual(self.submit('a', stale, hint='ac').value('data-error'), 'card-returned')
+        self.assertEqual(self.submit('a', stale, hint='ab').value('data-error'), 'changed-request')
+        self.assertEqual(self.submit('a', stale, hint='abc', card=q).value('data-error'), 'changed-request')
+        self.assertEqual(self.submit('teacher', collect).value('data-status'), 'unused')
+        self.assertEqual(self.submit('teacher', collect, card=q).value('data-error'), 'changed-request')
+        self.assertEqual(self.submit('a', still_valid, hint='abc').value('data-display'), safe.value('data-display'))
+        actual = [returned.value('data-status'), denied.status, denied.value('data-display')]
+        visible = [safe.value('data-options'), shown_b.value('data-options')]
+        scenario('v7', {'a_returned': ['ab', 'ac'], 'a_other': ['abc'], 'b': ['ab'], 'stale_select': 'ac'},
+                 ['unused', 409, None], actual, ['a,b,c', 'a,b'], visible,
+                 ['desk/returns.py', 'desk/ledger.py', 'desk/show.py', 'issue/returns.py', 'issue/register.py'],
+                 'P 先结为未用。其余共同出示只包含 Q 的 abc 与乙的 ab，交集为 ab。')
+
+    def test_v7_late_offer_cannot_reopen_unreceived_card(self):
+        round_id = self.open()
+        card = self.card(round_id, 'a', ('ab', 'ac'))
+        pool = self.pool()
+        with self.hold('teacher', '/wire/offer') as gate:
+            receiving = pool.submit(self.receive, 'a', round_id, card)
+            self.assertTrue(gate.reached.wait(5), '待领快照未到达转发节点')
+            returned = self.submit('teacher', self.return_form(card))
+            self.assertEqual(returned.value('data-status'), 'unused')
+        received = receiving.result(timeout=14)
+        self.assertEqual(received.value('data-status'), 'unused')
+        self.assertNotIn(f'show-{card}', received.forms)
+        self.restart('a')
+        self.assertEqual(self.receive('a', round_id, card).value('data-status'), 'unused')
+
+    def test_return_response_is_lost_after_desk_commit(self):
+        round_id = self.open()
+        card = self.card(round_id, 'a', ('ab', 'ac'))
+        stale = self.receive('a', round_id, card).form(f'show-{card}')
+        collect = self.return_form(card)
+        lost = self.relay.once('a', '/wire/return', 'drop-response')
+        self.assertEqual(self.submit('teacher', collect).status, 202)
+        self.assertTrue(lost.reached.is_set())
+        self.assertEqual(self.submit('a', stale, hint='ac').value('data-error'), 'card-returned')
+        self.assertEqual(self.apply(round_id, 'b', ('ab',)).value('data-error'), 'unsafe-issue')
+        self.restart('a')
+        self.restart('teacher')
+        self.assertEqual(self.submit('teacher', collect).value('data-status'), 'unused')
+        self.assertEqual(self.apply(round_id, 'b', ('ab',)).status, 200)

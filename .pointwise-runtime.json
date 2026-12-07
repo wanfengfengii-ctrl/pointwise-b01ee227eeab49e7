@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "kind": "web",
+  "setup": [],
+  "start": ["python3", "-B", "classroom_preview.py", "--host", "${POINTWISE_HOST}", "--port", "${POINTWISE_PORT}"],
+  "readiness_path": "/",
+  "verify": ["python3", "-B", "check_project.py"],
+  "demo": ["python3", "-B", "-m", "unittest", "tests.test_issue.IssueTests.test_joint_admission", "tests.test_handoff.HandoffTests.test_show_wins", "tests.test_handoff.HandoffTests.test_return_wins", "tests.test_review.ReviewTests.test_seal_reopen"]
+}

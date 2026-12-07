@@ -1,0 +1,12 @@
+{
+  "sample_key": "qinghe-evening-v1",
+  "draft_key": "qinghe-evening",
+  "prompt": "请选择教员读出的字",
+  "options": [["a", "清"], ["b", "晴"], ["c", "请"]],
+  "correct_id": "a",
+  "hints": [
+    ["ab", "先听平声", ["a", "b"]],
+    ["ac", "留意字头", ["a", "c"]],
+    ["abc", "再听一遍", ["a", "b", "c"]]
+  ]
+}

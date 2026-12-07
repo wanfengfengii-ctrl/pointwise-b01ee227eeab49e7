@@ -1,0 +1,43 @@
+from tests.http_fixture import ClassroomTest
+
+
+class DeskTests(ClassroomTest):
+    def test_v3_offline_show_and_replay_changed(self):
+        round_id = self.open()
+        card = self.card(round_id, 'a', ('ab', 'ac'))
+        wrong_desk = self.receive('b', round_id, card)
+        self.assertEqual(wrong_desk.status, 404)
+        form = self.receive('a', round_id, card).form(f'show-{card}')
+        self.relay.block('teacher', '/wire/offer')
+        self.relay.block('teacher', '/wire/display')
+        self.assertIn(f'show-{card}', self.request('a', f'/desk?round={round_id}').forms)
+        shown = self.submit('a', form, hint='ac')
+        self.assertEqual(shown.status, 200)
+        self.assertEqual(shown.value('data-options'), 'a,c')
+        self.assertIn('留意字头', shown.body)
+        number = shown.value('data-display')
+        self.assertTrue(number)
+        self.assertEqual(self.read_card(card).value('data-status'), 'open')
+        self.restart('a')
+        replay = self.submit('a', form, hint='ac')
+        self.assertEqual(replay.value('data-display'), number)
+        self.assertEqual(self.request('a', f'/display?number={number}').value('data-display'), number)
+        changed = self.submit('a', form, hint='ab')
+        self.assertEqual(changed.status, 409)
+        self.assertEqual(changed.value('data-error'), 'changed-request')
+        fresh = self.submit('a', form, hint='ab', request=self.new_request())
+        self.assertEqual(fresh.value('data-error'), 'already-shown')
+        self.assertEqual(self.receive('a', round_id, card).value('data-status'), 'shown')
+        self.assertEqual(self.request('a', '/display?number=missing').status, 404)
+
+    def test_v3_ungranted_hint_does_not_spend_card(self):
+        round_id = self.open()
+        card = self.card(round_id, 'a', ('ab',))
+        form = self.receive('a', round_id, card).form(f'show-{card}')
+        invalid = self.submit('a', form, hint='ac')
+        self.assertEqual(invalid.status, 400)
+        self.assertEqual(invalid.value('data-error'), 'ungranted-hint')
+        self.assertIsNone(invalid.value('data-display'))
+        shown = self.submit('a', form, hint='ab')
+        self.assertEqual(shown.value('data-options'), 'a,b')
+        self.assertEqual(self.read_card(card).value('data-display'), shown.value('data-display'))

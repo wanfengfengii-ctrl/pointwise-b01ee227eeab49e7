@@ -1,0 +1,115 @@
+from tests.http_fixture import ClassroomTest, scenario
+
+
+class ReviewTests(ClassroomTest):
+    def test_seal_reopen(self):
+        version = self.prepare()
+        round_id = self.open(version)
+        a = self.card(round_id, 'a', ('ac',))
+        b = self.card(round_id, 'b', ('abc',))
+        a_form = self.receive('a', round_id, a).form(f'show-{a}')
+        shown = self.submit('a', a_form, hint='ac')
+        self.assertEqual(shown.status, 200)
+        display_id = shown.value('data-display')
+        self.assertTrue(display_id)
+        self.assertEqual(self.submit('a', a_form, hint='ac').value('data-display'), display_id)
+        self.assertEqual(self.submit('teacher', self.return_form(b)).value('data-status'), 'unused')
+        reveal_form = self.round_page(round_id).form('reveal')
+        reveal = self.submit('teacher', reveal_form)
+        reveal_id = reveal.value('data-reveal')
+        self.assertTrue(reveal_id)
+        self.assertEqual(self.submit('teacher', reveal_form).value('data-reveal'), reveal_id)
+        student = self.request('teacher', f'/student?round={round_id}')
+        self.assertEqual(student.value('data-answer'), 'a')
+        sealed = self.submit('teacher', reveal.form('seal-review'))
+        old_id = sealed.value('data-review')
+        self.assertTrue(old_id)
+        expected = [{'card': a, 'desk': 'a', 'hint': 'ac', 'options': 'a,c', 'display': display_id}]
+        self.assertEqual(sealed.evidence(), expected)
+        self.assertEqual(self.seal(round_id).value('data-review'), old_id)
+
+        other = self.open(version)
+        other_card = self.card(other, 'b', ('ab',))
+        other_form = self.receive('b', other, other_card).form(f'show-{other_card}')
+        other_show = self.submit('b', other_form, hint='ab')
+        self.assertTrue(other_show.value('data-display'))
+        self.assertEqual(self.reveal(other).status, 200)
+        new_id = self.seal(other).value('data-review')
+        self.assertTrue(new_id)
+        self.assertNotEqual(old_id, new_id)
+        self.restart('teacher')
+        new = self.request('teacher', f'/review?number={new_id}')
+        old = self.request('teacher', f'/review?number={old_id}')
+        self.assertEqual(new.evidence(), [{'card': other_card, 'desk': 'b', 'hint': 'ab', 'options': 'a,b',
+                                           'display': other_show.value('data-display')}])
+        self.assertEqual(old.value('data-review'), old_id)
+        self.assertEqual(old.value('data-round'), round_id)
+        self.assertEqual(old.evidence(), expected)
+        self.assertEqual(self.seal(round_id).body, old.body)
+        unknown = self.request('teacher', '/review?number=absent')
+        self.assertEqual(unknown.status, 404)
+        self.assertIsNone(unknown.value('data-review'))
+        scenario('v8', {'first_round': ['甲实际出示 ac', '乙未用收回'], 'later_round': '乙出示 ab'},
+                 expected, sealed.evidence(), expected, old.evidence(),
+                 ['lesson/reveal.py', 'issue/register.py', 'review/evidence.py', 'review/archive.py'],
+                 '从甲桌实际回执取出原出示号。乙的收回终局没有实显，另一轮的乙牌也不能进入第一份原件。')
+
+    def test_v8_pending_and_open_grants_block_reveal(self):
+        round_id = self.open()
+        card = self.card(round_id, 'a', ('ac',))
+        first = self.reveal(round_id)
+        self.assertEqual(first.value('data-error'), 'unsettled-grants')
+        before = self.seal(round_id)
+        self.assertEqual(before.value('data-error'), 'review-before-reveal')
+        self.assertIsNone(before.value('data-review'))
+        self.relay.block('a', '/wire/return')
+        collect = self.return_form(card)
+        self.assertEqual(self.submit('teacher', collect).status, 202)
+        self.assertEqual(self.reveal(round_id).value('data-error'), 'unsettled-grants')
+        self.assertIsNone(self.request('teacher', f'/student?round={round_id}').value('data-answer'))
+        issue_form = self.round_page(round_id).form('issue')
+        self.relay.unblock('a', '/wire/return')
+        self.assertEqual(self.submit('teacher', collect).value('data-status'), 'unused')
+        self.assertIsNotNone(self.reveal(round_id).value('data-reveal'))
+        late_issue = self.submit('teacher', issue_form, desk='b', hint=['abc'])
+        self.assertEqual(late_issue.value('data-error'), 'round-revealed')
+        self.assertEqual(self.request('teacher', f'/student?round={round_id}').value('data-answer'), 'a')
+
+    def test_v8_empty_review_and_issue_order(self):
+        empty_round = self.open()
+        self.assertEqual(self.reveal(empty_round).status, 200)
+        empty = self.seal(empty_round)
+        self.assertTrue(empty.value('data-review'))
+        self.assertEqual(empty.evidence(), [])
+        self.assertIn('本轮没有实际出示', empty.body)
+
+        round_id = self.open()
+        a = self.card(round_id, 'a', ('abc',))
+        b = self.card(round_id, 'b', ('ac',))
+        form_b = self.receive('b', round_id, b).form(f'show-{b}')
+        form_a = self.receive('a', round_id, a).form(f'show-{a}')
+        shown_b = self.submit('b', form_b, hint='ac')
+        shown_a = self.submit('a', form_a, hint='abc')
+        self.assertTrue(shown_b.value('data-display'))
+        self.assertTrue(shown_a.value('data-display'))
+        self.assertEqual(self.reveal(round_id).status, 200)
+        evidence = self.seal(round_id).evidence()
+        self.assertEqual([(item['card'], item['display']) for item in evidence],
+                         [(a, shown_a.value('data-display')), (b, shown_b.value('data-display'))])
+
+    def test_v8_conflicting_display_number_blocks_seal(self):
+        round_id = self.open()
+        a = self.card(round_id, 'a', ('abc',))
+        b = self.card(round_id, 'b', ('ac',))
+        first = self.submit('a', self.receive('a', round_id, a).form(f'show-{a}'), hint='abc')
+        number = first.value('data-display')
+        self.assertTrue(number)
+        # Exercise the archive's conflict guard with a syntactically valid exchange
+        # receipt that repeats a number across two different source cards.
+        from issue.exchange import DeskOutcome
+        self.exchange.report_display(DeskOutcome(round_id, 'b', b, 'shown', 'ac', ('a', 'c'), number))
+        self.assertTrue(self.reveal(round_id).value('data-reveal'))
+        failed = self.seal(round_id)
+        self.assertEqual(failed.status, 409)
+        self.assertEqual(failed.value('data-error'), 'conflicting-evidence')
+        self.assertIsNone(failed.value('data-review'))
